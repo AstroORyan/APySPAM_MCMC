@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python:*)",
+      "Bash(pip install flake8 black)"
+    ],
+    "deny": []
+  }
+}
