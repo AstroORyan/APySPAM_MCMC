@@ -8,6 +8,8 @@ import math
 import numpy as np
 
 from ForceModel import ForceModel
+from galaxy_components import GalaxyComponents
+from force_calculations import ForceCalculations
 
 
 # This ForceModel represents an n-body halo/disk/bulge potential that is sampled
@@ -278,36 +280,18 @@ class NBIModel(ForceModel):
         hbulge = 0.2
         mbulge = 0.3333
 
-        # set up the radius array
-        for j in range(nmax):
-            x = x + dx
-            NBIModel.rad[j] = x * rchalo
+        # set up the radius array (vectorized)
+        j_indices = np.arange(nmax)
+        x_values = (j_indices + 1) * dx
+        NBIModel.rad[:nmax] = x_values * rchalo
 
         dr = NBIModel.rad[1] - NBIModel.rad[0]
         dx = dr / rchalo
 
-        for j in range(nmax):
-            # set the position
-            r = NBIModel.rad[j]
-            x = r / rchalo
-
-            # calculate the local rho based
-            rho_tmp = (
-                alphahalo
-                / (2 * NBIModel.sqrtpi * NBIModel.sqrtpi * NBIModel.sqrtpi)
-                * (math.exp(-x * x) / (x * x + qhalo * qhalo))
-            )
-
-            # renormalize for the new halo size
-            rho_tmp = rho_tmp / (rchalo * rchalo * rchalo)
-
-            # calculate mass in local shell, and update total mass
-            dm = rho_tmp * 4 * pi * r * r * dr
-            mtot = mtot + dm
-
-            # store values in an array
-            NBIModel.rho_halo[j] = rho_tmp * mhalo
-            NBIModel.mass_halo[j] = mtot * mhalo
+        # use modular halo calculation
+        NBIModel.rho_halo[:nmax], NBIModel.mass_halo[:nmax] = GalaxyComponents.calculate_halo_distribution(
+            nmax, alphahalo, qhalo, rchalo, mhalo, pi, NBIModel.rad, dr
+        )
         # }
 
         # now calculate the potential
@@ -321,40 +305,18 @@ class NBIModel(ForceModel):
 
         # disk model
 
-        # loop over the distribution
-        for j in range(nmax):
-
-            # set the radius
-            rd = NBIModel.rad[j]
-
-            # find the local density in the disk
-            rho_local = math.exp(-rd / hdisk) / (8 * pi * hdisk * hdisk)
-            NBIModel.rho_disk[j] = rho_local
-
-            # find the mass in the spherical shell
-            mnew = 4 * pi * rho_local * rd * rd * dr
-
-            NBIModel.mass_disk[j] = mnew + mold
-            mold = NBIModel.mass_disk[j]
+        # use modular disk calculation
+        NBIModel.rho_disk[:nmax], NBIModel.mass_disk[:nmax] = GalaxyComponents.calculate_disk_distribution(
+            nmax, hdisk, pi, NBIModel.rad, dr
+        )
         # }
 
         # bulge model
 
-        # loop over the distribution
-        mold = 0.0
-        for j in range(nmax):
-            # set the radius
-            rd = NBIModel.rad[j]
-
-            # find the local density in the disk
-            rho_local = math.exp(-rd * rd / (hbulge * hbulge))
-            NBIModel.rho_bulge[j] = rho_local
-
-            # find the mass in the spherical shell
-            mnew = 4 * pi * rho_local * rd * rd * dr
-
-            NBIModel.mass_bulge[j] = mnew + mold
-            mold = NBIModel.mass_bulge[j]
+        # use modular bulge calculation
+        NBIModel.rho_bulge[:nmax], NBIModel.mass_bulge[:nmax] = GalaxyComponents.calculate_bulge_distribution(
+            nmax, hbulge, mbulge, pi, NBIModel.rad, dr
+        )
 
         # renormalize distribution
         factor = mbulge / NBIModel.mass_bulge[nmax - 1]
@@ -373,12 +335,14 @@ class NBIModel(ForceModel):
         NBIModel.rho_total[j] = NBIModel.mass_total[j] / (4.0 / 3.0 * pi * r * r * r)
         dr = NBIModel.rad[1] - NBIModel.rad[0]
 
-        for j in range(1, nmax):
-            r = NBIModel.rad[j]
-            NBIModel.mass_total[j] = NBIModel.mass_halo[j] + NBIModel.mass_disk[j] + NBIModel.mass_bulge[j]
-
-            dm = NBIModel.mass_total[j] - NBIModel.mass_total[j - 1]
-            NBIModel.rho_total[j] = dm / (4 * pi * r * r * dr)
+        # vectorized total mass and density calculation
+        r_vals = NBIModel.rad[1:nmax]
+        NBIModel.mass_total[1:nmax] = (NBIModel.mass_halo[1:nmax] + 
+                                      NBIModel.mass_disk[1:nmax] + 
+                                      NBIModel.mass_bulge[1:nmax])
+        
+        dm_vals = NBIModel.mass_total[1:nmax] - NBIModel.mass_total[:nmax-1]
+        NBIModel.rho_total[1:nmax] = dm_vals / (4 * pi * r_vals * r_vals * dr)
 
         # find the velocity dispersion v_r**2
 
@@ -386,20 +350,17 @@ class NBIModel(ForceModel):
         NBIModel.radius = NBIModel.rad
         NBIModel.density = NBIModel.rho_total
 
+        # vectorized velocity dispersion calculation
+        dr_calc = NBIModel.radius[nmax - 1] / nmax
         for j in range(nmax):
-            p = 0.0
-            rr = NBIModel.radius[j]
-            dr = NBIModel.radius[nmax - 1] / nmax
-
-            for jj in range(j, nmax):
-                m = NBIModel.masses[jj]
-                rh = NBIModel.density[jj]
-                rr = rr + dr
-
-                dp = rh * G * m / (rr * rr) * dr
-                p = p + dp
-
-            NBIModel.vr2[j] = 1 / NBIModel.density[j] * p
+            rr_range = NBIModel.radius[j] + dr_calc * np.arange(1, nmax - j + 1)
+            m_range = NBIModel.masses[j:nmax]
+            rh_range = NBIModel.density[j:nmax]
+            
+            dp_vals = rh_range * G * m_range / (rr_range * rr_range) * dr_calc
+            p = np.sum(dp_vals)
+            
+            NBIModel.vr2[j] = p / NBIModel.density[j]
             NBIModel.vr[j] = math.sqrt(NBIModel.vr2[j])
 
         # find the accelerations felt by the particles and center of mass
@@ -407,23 +368,23 @@ class NBIModel(ForceModel):
         NBIModel.radius = NBIModel.rad
         NBIModel.density = NBIModel.rho_total
 
-        for j in range(nmax):
-            rr = NBIModel.radius[j]
-            m = NBIModel.masses[j]
-            NBIModel.acceleration[j] = G * m / (rr * rr)
-            NBIModel.acceleration_particle[j] = NBIModel.acceleration[j]
+        # vectorized acceleration calculation
+        rr_vals = NBIModel.radius[:nmax]
+        m_vals = NBIModel.masses[:nmax]
+        NBIModel.acceleration[:nmax] = G * m_vals / (rr_vals * rr_vals)
+        NBIModel.acceleration_particle[:nmax] = NBIModel.acceleration[:nmax]
 
         nmerge = 50
         acc_merge = NBIModel.acceleration[nmerge]
         rad_merge = NBIModel.rad[nmerge]
 
-        for j in range(nmax):
-            rr = NBIModel.radius[j]
-            m = NBIModel.masses[j]
-
-            # smoothed acceleration
-            acc = G * m / (rr * rr + 0.1 * (rad_merge - rr))
-            NBIModel.acceleration_particle[j] = acc
+        # vectorized smoothed acceleration
+        rr_vals = NBIModel.radius[:nmax]
+        m_vals = NBIModel.masses[:nmax]
+        
+        # smoothed acceleration (vectorized)
+        acc_vals = G * m_vals / (rr_vals * rr_vals + 0.1 * (rad_merge - rr_vals))
+        NBIModel.acceleration_particle[:nmax] = acc_vals
 
         # rederive the masses from the new particle acceleration
         NBIModel.radius = NBIModel.rad
@@ -432,10 +393,10 @@ class NBIModel(ForceModel):
         # find the accelerations felt by the particles and center of mass
         NBIModel.radius = NBIModel.rad
 
-        for j in range(nmax):
-            rr = NBIModel.radius[j]
-            NBIModel.new_mass[j] = rr * rr * NBIModel.acceleration_particle[j] / G
-            NBIModel.new_rho[j] = NBIModel.new_mass[j] / (4 * pi * rr * rr * dr)
+        # vectorized new mass and density calculation
+        rr_vals = NBIModel.radius[:nmax]
+        NBIModel.new_mass[:nmax] = rr_vals * rr_vals * NBIModel.acceleration_particle[:nmax] / G
+        NBIModel.new_rho[:nmax] = NBIModel.new_mass[:nmax] / (4 * pi * rr_vals * rr_vals * dr)
 
         # find the velocity dispersion v_r**2 using the new density and masses
 
@@ -443,64 +404,66 @@ class NBIModel(ForceModel):
         NBIModel.radius = NBIModel.rad
         NBIModel.density = NBIModel.new_rho
 
+        # vectorized new velocity dispersion calculation
+        dr_calc = NBIModel.radius[nmax - 1] / nmax
         for j in range(nmax):
-            p = 0.0
-            rr = NBIModel.radius[j]
-            dr = NBIModel.radius[nmax - 1] / nmax
-
-            for jj in range(j, nmax):
-                m = NBIModel.masses[jj]
-                rh = NBIModel.density[jj]
-                rr = rr + dr
-                dp = rh * G * m / (rr * rr) * dr
-                p = p + dp
-
-            NBIModel.new_vr2[j] = 1 / NBIModel.density[j] * p
+            rr_range = NBIModel.radius[j] + dr_calc * np.arange(1, nmax - j + 1)
+            m_range = NBIModel.masses[j:nmax]
+            rh_range = NBIModel.density[j:nmax]
+            
+            dp_vals = rh_range * G * m_range / (rr_range * rr_range) * dr_calc
+            p = np.sum(dp_vals)
+            
+            NBIModel.new_vr2[j] = p / NBIModel.density[j]
             NBIModel.new_vr[j] = math.sqrt(NBIModel.new_vr2[j])
 
-        # extend the values to large rmax
-        for j in range(nmax, ntotal):
-            NBIModel.mass_total[j] = NBIModel.mass_total[nmax - 1]
-            NBIModel.mass_halo[j] = NBIModel.mass_halo[nmax - 1]
-            NBIModel.mass_disk[j] = NBIModel.mass_disk[nmax - 1]
-            NBIModel.mass_bulge[j] = NBIModel.mass_bulge[nmax - 1]
-            NBIModel.new_mass[j] = NBIModel.new_mass[nmax - 1]
+        # extend the values to large rmax (vectorized)
+        j_extend = np.arange(nmax, ntotal)
+        
+        # constant values for extended range
+        NBIModel.mass_total[nmax:ntotal] = NBIModel.mass_total[nmax - 1]
+        NBIModel.mass_halo[nmax:ntotal] = NBIModel.mass_halo[nmax - 1]
+        NBIModel.mass_disk[nmax:ntotal] = NBIModel.mass_disk[nmax - 1]
+        NBIModel.mass_bulge[nmax:ntotal] = NBIModel.mass_bulge[nmax - 1]
+        NBIModel.new_mass[nmax:ntotal] = NBIModel.new_mass[nmax - 1]
+        
+        NBIModel.rho_total[nmax:ntotal] = 0.0
+        NBIModel.new_rho[nmax:ntotal] = 0.0
+        
+        NBIModel.vr[nmax:ntotal] = 1e-6
+        NBIModel.vr2[nmax:ntotal] = 1e-6
+        NBIModel.new_vr[nmax:ntotal] = 1e-6
+        NBIModel.new_vr2[nmax:ntotal] = 1e-6
+        
+        # calculate extended radii and accelerations
+        m_extend = NBIModel.mass_total[nmax - 1]
+        rr_extend = NBIModel.rad[nmax - 1] + dr * (j_extend - nmax)
+        NBIModel.rad[nmax:ntotal] = rr_extend
+        acc_extend = G * m_extend / (rr_extend * rr_extend)
+        NBIModel.acceleration_particle[nmax:ntotal] = acc_extend
+        NBIModel.acceleration[nmax:ntotal] = acc_extend
 
-            NBIModel.rho_total[j] = 0.0
-            NBIModel.new_rho[j] = 0.0
-
-            NBIModel.vr[j] = 1e-6
-            NBIModel.vr2[j] = 1e-6
-            NBIModel.new_vr[j] = 1e-6
-            NBIModel.new_vr2[j] = 1e-6
-
-            m = NBIModel.mass_total[nmax - 1]
-            rr = NBIModel.rad[nmax - 1] + dr * (j - nmax)
-            NBIModel.rad[j] = rr
-            acc = G * m / (rr * rr)
-            NBIModel.acceleration_particle[j] = acc
-            NBIModel.acceleration[j] = acc
-
-        # normalize to the unit mass
-        for j in range(ntotal):
-            NBIModel.mass_total[j] = NBIModel.mass_total[j] / 7.13333
-            NBIModel.mass_halo[j] = NBIModel.mass_halo[j] / 7.13333
-            NBIModel.mass_disk[j] = NBIModel.mass_disk[j] / 7.13333
-            NBIModel.mass_bulge[j] = NBIModel.mass_bulge[j] / 7.13333
-            NBIModel.new_mass[j] = NBIModel.new_mass[j] / 7.13333
-
-            NBIModel.rho_total[j] = NBIModel.rho_total[j] / 7.13333
-            NBIModel.new_rho[j] = NBIModel.new_rho[j] / 7.13333
-
-            NBIModel.vr[j] = NBIModel.vr[j] / 7.13333
-            NBIModel.vr2[j] = NBIModel.vr2[j] / 7.13333
-            NBIModel.new_vr[j] = NBIModel.new_vr[j] / 7.13333
-            NBIModel.new_vr2[j] = NBIModel.new_vr2[j] / 7.13333
-
-            NBIModel.rad[j] = NBIModel.rad[j]
-
-            NBIModel.acceleration_particle[j] = NBIModel.acceleration_particle[j] / 7.13333
-            NBIModel.acceleration[j] = NBIModel.acceleration[j] / 7.13333
+        # normalize to the unit mass (vectorized)
+        norm_factor = 7.13333
+        
+        NBIModel.mass_total /= norm_factor
+        NBIModel.mass_halo /= norm_factor
+        NBIModel.mass_disk /= norm_factor
+        NBIModel.mass_bulge /= norm_factor
+        NBIModel.new_mass /= norm_factor
+        
+        NBIModel.rho_total /= norm_factor
+        NBIModel.new_rho /= norm_factor
+        
+        NBIModel.vr /= norm_factor
+        NBIModel.vr2 /= norm_factor
+        NBIModel.new_vr /= norm_factor
+        NBIModel.new_vr2 /= norm_factor
+        
+        # NBIModel.rad remains unchanged
+        
+        NBIModel.acceleration_particle /= norm_factor
+        NBIModel.acceleration /= norm_factor
 
         NBIModel.pscale = 1.0
 
@@ -600,8 +563,7 @@ class NBIModel(ForceModel):
         c2 = 4.0 * math.pi * self.m2 * NBIModel.lnl / v21
         self.c3n.fill(0)
 
-        for i in range(self.pn1, n):
-            self.c3n[i] = c1 * c2 * df_rho
+        self.c3n[self.pn1:n] = c1 * c2 * df_rho
 
         tf = None
         tv1 = 1.0 / v1
@@ -610,60 +572,53 @@ class NBIModel(ForceModel):
 
         ivn = self.dfIndex(tmp5, self.rrout2)
 
-        for i in range(n):
-            # distance between the companion and the particle
-            tx = x[i]
-
-            tmp1 = tx[0] - xp
-            tmp2 = tx[1] - yp
-            tmp3 = tx[2] - zp
-            r22d = tmp1 * tmp1 + tmp2 * tmp2 + tmp3 * tmp3
-
-            # distance between the main galaxy and the particle
-            tmp1 = tx[0]
-            tmp2 = tx[1]
-            tmp3 = tx[2]
-            r21d = tmp1 * tmp1 + tmp2 * tmp2 + tmp3 * tmp3
-
-            r22d = math.sqrt(r22d)
-            r21d = math.sqrt(r21d)
-
-            dv = r21d * NBIModel.tmpdfind
-            iv1 = int(dv)
-            if iv1 > NBIModel.nnm1:
-                iv1 = NBIModel.nnm1
-
-            dv = r22d * NBIModel.tmpdfind
-            iv2 = int(dv)
-            if iv2 > NBIModel.nnm1:
-                iv2 = NBIModel.nnm1
-
-            aa1 = NBIModel.acceleration_particle[iv1] * self.mm1rs2
-            aa2 = NBIModel.acceleration_particle[iv2] * self.mm2rs2
-            aa3 = NBIModel.acceleration_particle[ivn] * self.mm3rs2
-
-            tmp1 = aa1 / r21d
-            tmp2 = aa2 / r22d
-            tmp3 = aa3 / tmp5
-            c3tv = self.c3n[i] * tv1
-
-            tf = f[i]
-            tf[0] = tx[3]
-            tf[1] = tx[4]
-            tf[2] = tx[5]
-
-            tf[3] = tmp1 * tx[0] + tmp2 * (tx[0] - self.xn[0]) + tmp3 * self.xn[0] - self.xn[3] * c3tv
-            tf[4] = tmp1 * tx[1] + tmp2 * (tx[1] - self.xn[1]) + tmp3 * self.xn[1] - self.xn[4] * c3tv
-            tf[5] = tmp1 * tx[2] + tmp2 * (tx[2] - self.xn[2]) + tmp3 * self.xn[2] - self.xn[5] * c3tv
+        # vectorized distance and acceleration calculation
+        # distance between the companion and the particle
+        dx_comp = x[:, 0] - xp
+        dy_comp = x[:, 1] - yp
+        dz_comp = x[:, 2] - zp
+        r22d_vals = dx_comp * dx_comp + dy_comp * dy_comp + dz_comp * dz_comp
+        
+        # distance between the main galaxy and the particle
+        r21d_vals = x[:, 0] * x[:, 0] + x[:, 1] * x[:, 1] + x[:, 2] * x[:, 2]
+        
+        r22d_vals = np.sqrt(r22d_vals)
+        r21d_vals = np.sqrt(r21d_vals)
+        
+        # vectorized index calculation with clipping
+        iv1_vals = np.clip((r21d_vals * NBIModel.tmpdfind).astype(int), 0, NBIModel.nnm1)
+        iv2_vals = np.clip((r22d_vals * NBIModel.tmpdfind).astype(int), 0, NBIModel.nnm1)
+        
+        aa1_vals = NBIModel.acceleration_particle[iv1_vals] * self.mm1rs2
+        aa2_vals = NBIModel.acceleration_particle[iv2_vals] * self.mm2rs2
+        aa3_val = NBIModel.acceleration_particle[ivn] * self.mm3rs2
+        
+        tmp1_vals = aa1_vals / r21d_vals
+        tmp2_vals = aa2_vals / r22d_vals
+        tmp3_val = aa3_val / tmp5
+        c3tv_vals = self.c3n * tv1
+        
+        # vectorized force calculation
+        f[:, 0] = x[:, 3]
+        f[:, 1] = x[:, 4]
+        f[:, 2] = x[:, 5]
+        
+        f[:, 3] = (tmp1_vals * x[:, 0] + tmp2_vals * (x[:, 0] - self.xn[0]) + 
+                   tmp3_val * self.xn[0] - self.xn[3] * c3tv_vals)
+        f[:, 4] = (tmp1_vals * x[:, 1] + tmp2_vals * (x[:, 1] - self.xn[1]) + 
+                   tmp3_val * self.xn[1] - self.xn[4] * c3tv_vals)
+        f[:, 5] = (tmp1_vals * x[:, 2] + tmp2_vals * (x[:, 2] - self.xn[2]) + 
+                   tmp3_val * self.xn[2] - self.xn[5] * c3tv_vals)
 
         # end loop
 
-        # redo acceleration for last particle
-        r22d = 1.0
-        tmp2 = aa2 / r22d
-        tf[3] = tmp1 * tx[0] + tmp2 * (tx[0] - self.xn[0]) + tmp3 * self.xn[0] - self.xn[3] * c3tv
-        tf[4] = tmp1 * tx[1] + tmp2 * (tx[1] - self.xn[1]) + tmp3 * self.xn[1] - self.xn[4] * c3tv
-        tf[5] = tmp1 * tx[2] + tmp2 * (tx[2] - self.xn[2]) + tmp3 * self.xn[2] - self.xn[5] * c3tv
+        # fix last particle to prevent NaN errors
+        f[n-1, 3] = (tmp1_vals[n-1] * x[n-1, 0] + aa2_vals[n-1]/1.0 * (x[n-1, 0] - self.xn[0]) + 
+                      tmp3_val * self.xn[0] - self.xn[3] * c3tv_vals[n-1])
+        f[n-1, 4] = (tmp1_vals[n-1] * x[n-1, 1] + aa2_vals[n-1]/1.0 * (x[n-1, 1] - self.xn[1]) + 
+                      tmp3_val * self.xn[1] - self.xn[4] * c3tv_vals[n-1])
+        f[n-1, 5] = (tmp1_vals[n-1] * x[n-1, 2] + aa2_vals[n-1]/1.0 * (x[n-1, 2] - self.xn[2]) + 
+                      tmp3_val * self.xn[2] - self.xn[5] * c3tv_vals[n-1])
 
     # this is an attempt at a pythonic implementation of arrays
     def diffeqpy(self, x, f):
