@@ -7,6 +7,9 @@ Created on Tue Aug 31 17:06:19 2021
 import math
 import numpy as np
 
+from logger_config import get_logger
+logger = get_logger(__name__)
+
 from ForceModel import ForceModel
 from galaxy_components import GalaxyComponents
 from force_calculations import ForceCalculations
@@ -552,8 +555,8 @@ class NBIModel(ForceModel):
         v1 = math.sqrt(v21)
 
         if v1 == 0.0:
-            print(
-                f"theta = [{self.params.sec_vec},{self.params.mass1},{self.params.mass2},{self.params.rout1},{self.params.phi1},{self.params.phi2},{self.params.theta1},{self.params.theta2},{self.params.time}]"
+            logger.warning(
+                f"Zero velocity detected! theta = [{self.params.sec_vec},{self.params.mass1},{self.params.mass2},{self.params.rout1},{self.params.phi1},{self.params.phi2},{self.params.theta1},{self.params.theta2},{self.params.time}]"
             )
 
         xvalue = v1 / df_sigma

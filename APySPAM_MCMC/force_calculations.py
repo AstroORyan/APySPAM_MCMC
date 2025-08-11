@@ -4,6 +4,7 @@ Force Calculations Module
 
 This module contains optimized force calculation functions for N-body simulations,
 including vectorized particle force calculations and dynamical friction.
+Supports NBIModel, SPMModel, and MONDModel force calculations.
 
 Author: David O'Ryan (refactored)
 Date: 2025
@@ -15,6 +16,8 @@ import numpy as np
 class ForceCalculations:
     """
     Class containing static methods for force calculations.
+    Supports NBIModel (N-body interpolated), SPMModel (softened point mass), 
+    and MONDModel (MOND gravity) force models.
     """
     
     @staticmethod
@@ -181,3 +184,278 @@ class ForceCalculations:
             return ans
         else:
             return -ans
+    
+    @staticmethod
+    def calculate_spm_forces(x, f, n, xn, m1, m2, m3, eps1, eps2):
+        """
+        Calculate forces using Softened Point Mass (SPM) model.
+        This model treats galaxies as point masses with softening.
+        
+        Parameters:
+        -----------
+        x : np.array
+            Particle positions and velocities [n+1, 6]
+        f : np.array
+            Output force array [n+1, 6]
+        n : int
+            Number of particles
+        xn : np.array
+            Last particle (perturber) state [6]
+        m1, m2, m3 : float
+            Galaxy masses
+        eps1, eps2 : float
+            Softening parameters (squared)
+        """
+        # Extract perturber position
+        xp, yp, zp = xn[0], xn[1], xn[2]
+        
+        tmp4 = xp * xp + yp * yp + zp * zp  # r2n
+        tmp5 = math.sqrt(tmp4)  # rn
+        tmp4_accel = -m3 / (tmp4 + eps2)
+        
+        # Vectorized distance calculations
+        tmp1 = x[:, 0] - xp
+        tmp2 = x[:, 1] - yp
+        tmp3 = x[:, 2] - zp
+        r22 = tmp1 * tmp1 + tmp2 * tmp2 + tmp3 * tmp3
+        
+        tmp1 = x[:, 0]
+        tmp2 = x[:, 1]
+        tmp3 = x[:, 2]
+        
+        r21 = tmp1 * tmp1 + tmp2 * tmp2 + tmp3 * tmp3
+        r2 = np.sqrt(r22)
+        r1 = np.sqrt(r21)
+        
+        # Calculate accelerations
+        a1 = -m1 / (r21 + eps1)
+        a2 = -m2 / (r22 + eps2)
+        a3 = np.full(n, tmp4_accel)
+        
+        # Prevent NaN errors at the location of the second mass
+        if n > 0:
+            r2[n - 1] = 1.0
+        
+        # Calculate force components
+        tmp1_vals = a1 / r1
+        tmp2_vals = a2 / r2
+        tmp3_val = a3[0] / tmp5
+        
+        # Set velocities
+        f[:, 0] = x[:, 3]
+        f[:, 1] = x[:, 4]
+        f[:, 2] = x[:, 5]
+        
+        # Calculate accelerations
+        f[:, 3] = tmp1_vals * x[:, 0] + tmp2_vals * (x[:, 0] - xn[0]) + tmp3_val * xn[0]
+        f[:, 4] = tmp1_vals * x[:, 1] + tmp2_vals * (x[:, 1] - xn[1]) + tmp3_val * xn[1]
+        f[:, 5] = tmp1_vals * x[:, 2] + tmp2_vals * (x[:, 2] - xn[2]) + tmp3_val * xn[2]
+    
+    @staticmethod
+    def calculate_mond_forces(x, f, n, xn, m1, m2, m3, eps1, eps2, A0):
+        """
+        Calculate forces using Modified Newtonian Dynamics (MOND) model.
+        This model modifies Newtonian gravity at low accelerations.
+        
+        Parameters:
+        -----------
+        x : np.array
+            Particle positions and velocities [n+1, 6]
+        f : np.array
+            Output force array [n+1, 6]
+        n : int
+            Number of particles
+        xn : np.array
+            Last particle (perturber) state [6]
+        m1, m2, m3 : float
+            Galaxy masses
+        eps1, eps2 : float
+            Softening parameters (squared)
+        A0 : float
+            MOND acceleration constant
+        """
+        SQRT2INV = 1.0 / math.sqrt(2.0)
+        
+        # Extract perturber position
+        xp, yp, zp = xn[0], xn[1], xn[2]
+        
+        tmp4 = xp * xp + yp * yp + zp * zp  # r2n
+        tmp5 = math.sqrt(tmp4)  # rn
+        tmp4_accel = -m3 / (tmp4 + eps2)
+        
+        # Vectorized distance calculations
+        tmp1 = x[:, 0] - xp
+        tmp2 = x[:, 1] - yp
+        tmp3 = x[:, 2] - zp
+        r22 = tmp1 * tmp1 + tmp2 * tmp2 + tmp3 * tmp3
+        
+        tmp1 = x[:, 0]
+        tmp2 = x[:, 1]
+        tmp3 = x[:, 2]
+        
+        r21 = tmp1 * tmp1 + tmp2 * tmp2 + tmp3 * tmp3
+        r2 = np.sqrt(r22)
+        r1 = np.sqrt(r21)
+        
+        # Calculate Newtonian accelerations
+        a1 = -m1 / (r21 + eps1)
+        a2 = -m2 / (r22 + eps2)
+        a3 = np.full(n, tmp4_accel)
+        
+        # Apply MOND modifications
+        mondtmp = 2.0 * A0 / a1
+        mondtmp = np.sqrt(1.0 + np.sqrt(1.0 + mondtmp * mondtmp))
+        a1 = a1 * SQRT2INV * mondtmp
+        
+        mondtmp = 2.0 * A0 / a2
+        mondtmp = np.sqrt(1.0 + np.sqrt(1.0 + mondtmp * mondtmp))
+        a2 = a2 * SQRT2INV * mondtmp
+        
+        mondtmp = 2.0 * A0 / a3
+        mondtmp = np.sqrt(1.0 + np.sqrt(1.0 + mondtmp * mondtmp))
+        a3 = a3 * SQRT2INV * mondtmp
+        
+        # Prevent NaN errors at the location of the second mass
+        if n > 0:
+            r2[n - 1] = 1.0
+        
+        # Calculate force components
+        tmp1_vals = a1 / r1
+        tmp2_vals = a2 / r2
+        tmp3_val = a3[0] / tmp5
+        
+        # Set velocities
+        f[:, 0] = x[:, 3]
+        f[:, 1] = x[:, 4]
+        f[:, 2] = x[:, 5]
+        
+        # Calculate accelerations
+        f[:, 3] = tmp1_vals * x[:, 0] + tmp2_vals * (x[:, 0] - xn[0]) + tmp3_val * xn[0]
+        f[:, 4] = tmp1_vals * x[:, 1] + tmp2_vals * (x[:, 1] - xn[1]) + tmp3_val * xn[1]
+        f[:, 5] = tmp1_vals * x[:, 2] + tmp2_vals * (x[:, 2] - xn[2]) + tmp3_val * xn[2]
+    
+    @staticmethod
+    def calculate_spm_circular_velocity(mass, r, rout, eps):
+        """
+        Calculate circular velocity for SPM model.
+        
+        Parameters:
+        -----------
+        mass : float
+            Galaxy mass
+        r : float
+            Radius
+        rout : float
+            Scale radius (not used in SPM)
+        eps : float
+            Softening parameter
+            
+        Returns:
+        --------
+        float : Circular velocity
+        """
+        ftotal = mass / (r * r + eps)
+        v = math.sqrt(ftotal * r)
+        return v
+    
+    @staticmethod
+    def calculate_mond_circular_velocity(mass, r, rout, eps, A0):
+        """
+        Calculate circular velocity for MOND model.
+        
+        Parameters:
+        -----------
+        mass : float
+            Galaxy mass
+        r : float
+            Radius
+        rout : float
+            Scale radius (not used in basic MOND)
+        eps : float
+            Softening parameter
+        A0 : float
+            MOND acceleration constant
+            
+        Returns:
+        --------
+        float : Circular velocity
+        """
+        SQRT2INV = 1.0 / math.sqrt(2.0)
+        
+        ftotal = mass / (r * r + eps)
+        tmp = 2.0 * A0 / ftotal
+        ftotal = ftotal * SQRT2INV * math.sqrt(1.0 + math.sqrt(1.0 + tmp * tmp))
+        v = math.sqrt(ftotal * r)
+        return v
+    
+    @staticmethod
+    def calculate_spm_secondary_acceleration(x, f, m1, m2, eps1, eps2):
+        """
+        Calculate acceleration for secondary galaxy in SPM model.
+        
+        Parameters:
+        -----------
+        x : np.array
+            Position and velocity [6]
+        f : np.array
+            Output force array [6]
+        m1, m2 : float
+            Galaxy masses
+        eps1, eps2 : float
+            Softening parameters (squared)
+        """
+        r21 = x[0] * x[0] + x[1] * x[1] + x[2] * x[2]
+        r1 = math.sqrt(r21)
+        
+        a1 = -m1 / (r21 + eps1)
+        a2 = -m2 / (r21 + eps2)
+        a_total = a1 + a2
+        
+        f[0] = x[3]
+        f[1] = x[4]
+        f[2] = x[5]
+        f[3] = a_total * x[0] / r1
+        f[4] = a_total * x[1] / r1
+        f[5] = a_total * x[2] / r1
+    
+    @staticmethod
+    def calculate_mond_secondary_acceleration(x, f, m1, m2, eps1, eps2, A0):
+        """
+        Calculate acceleration for secondary galaxy in MOND model.
+        
+        Parameters:
+        -----------
+        x : np.array
+            Position and velocity [6]
+        f : np.array
+            Output force array [6]
+        m1, m2 : float
+            Galaxy masses
+        eps1, eps2 : float
+            Softening parameters (squared)
+        A0 : float
+            MOND acceleration constant
+        """
+        SQRT2INV = 1.0 / math.sqrt(2.0)
+        
+        r21 = x[0] * x[0] + x[1] * x[1] + x[2] * x[2]
+        r1 = math.sqrt(r21)
+        
+        a1 = -m1 / (r21 + eps1)
+        a2 = -m2 / (r21 + eps2)
+        
+        # Apply MOND modifications
+        tmp = 2.0 * A0 / a1
+        a1 = a1 * SQRT2INV * math.sqrt(1.0 + math.sqrt(1.0 + tmp * tmp))
+        
+        tmp = 2.0 * A0 / a2
+        a2 = a2 * SQRT2INV * math.sqrt(1.0 + math.sqrt(1.0 + tmp * tmp))
+        
+        a_total = a1 + a2
+        
+        f[0] = x[3]
+        f[1] = x[4]
+        f[2] = x[5]
+        f[3] = a_total * x[0] / r1
+        f[4] = a_total * x[1] / r1
+        f[5] = a_total * x[2] / r1

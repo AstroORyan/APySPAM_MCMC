@@ -12,10 +12,13 @@ import numpy as np
 from scipy import interpolate
 import sys
 
+from logger_config import get_logger
+logger = get_logger(__name__)
+
 
 class colour:
     def get_filters(folder):
-        filter_folder = folder + "/Filters/"
+        filter_folder = folder + "Filters/"
         filters = glob.glob(filter_folder + "*.*")
 
         filter_data = []
@@ -77,8 +80,8 @@ class colour:
         conv_units = 3.826e33  # To convert units from default GALEX units to ergs/s. Found from GALEX documentation.
 
         if len(filters) == 0:
-            print("WARNING: Filter folder not detected. Check paths and retry.")
-            sys.exit()
+            logger.error("Filter folder not detected. Check paths and retry.")
+            sys.exit(1)
 
         d_cm = colour.get_dist(z)
 

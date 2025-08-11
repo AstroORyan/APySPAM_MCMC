@@ -21,6 +21,11 @@ import time
 from multiprocessing import Pool
 import corner
 from astropy.stats import sigma_clip
+import sys
+
+# Logging setup
+from logger_config import get_logger, MCMCProgressLogger, log_performance
+logger = get_logger(__name__)
 
 # Required Scripts Import
 from Run import Run
@@ -51,9 +56,11 @@ class Main_Script:
             for i in range(nwalkers)
         ]
 
-        print("Beginning Burnin of Input ", Gal_Name, ".")
+        # Initialize MCMC progress logger
+        progress_logger = MCMCProgressLogger()
+        progress_logger.start_run(Gal_Name, nwalkers, nsteps, ndim)
 
-        filename = "/mmfs1/home/users/oryan/PySPAM_Original_Python_MCMC_Full/Results/" + Gal_Name + "_Full.h5"
+        filename = "Results/" + Gal_Name + "_Full.h5"
         backend = emcee.backends.HDFBackend(filename)
         backend.reset(nwalkers, ndim)
 
@@ -62,14 +69,21 @@ class Main_Script:
             (emcee.moves.DEMove(), 0.8),
             (emcee.moves.DESnookerMove(), 0.2),
         ]
-        print("Made it to setting up the Pool!")
-        with Pool(processes=16) as pool:
+
+        use_multiprocessing = False
+        if use_multiprocessing:
+            with Pool(processes=16) as pool:
+                sampler = emcee.EnsembleSampler(
+                    nwalkers, ndim, lnprob, args=([Input_Image, Sigma_Image]), moves=move, pool=pool, backend=backend
+                )
+                sampler.run_mcmc(p0, nsteps, progress=True)
+                pool.close()
+                pool.join()
+        else:
             sampler = emcee.EnsembleSampler(
-                nwalkers, ndim, lnprob, args=([Input_Image, Sigma_Image]), moves=move, pool=pool, backend=backend
+                nwalkers, ndim, lnprob, args=([Input_Image, Sigma_Image]), moves=move, backend=backend
             )
             sampler.run_mcmc(p0, nsteps, progress=True)
-            pool.close()
-            pool.join()
 
         time.sleep(10)
 
@@ -81,25 +95,24 @@ class Main_Script:
         log_prob_samples = sampler.get_log_prob(discard=burnin, flat=True, thin=thin)
         # log_prior_samples = sampler.get_blobs(discard=burnin,flat=True,thin=thin)
 
-        print("Burnin-in: {0}".format(burnin))
-        print("thin: {0}".format(thin))
-        print("Flat chain shape: {0}".format(samples.shape))
-        print("flat log prob shape: {0}".format(log_prob_samples.shape))
-        # print("flat log prior shape: {0}".format(log_prior_samples.shape))
+        progress_logger.log_burnin(burnin, thin)
+        progress_logger.log_chains(samples.shape, log_prob_samples.shape)
+        logger.debug(f"Samples dtype: {samples.dtype}, Log prob dtype: {log_prob_samples.dtype}")
 
         all_samples = np.concatenate((samples, log_prob_samples[:, None]), axis=1)
 
         try:
             filename = (
-                "/mmfs1/home/users/oryan/PySPAM_Original_Python_MCMC_Full/Results/Run_Samples_" + Gal_Name + ".npy"
+                "Results/Run_Samples_" + Gal_Name + ".npy"
             )
             np.save(filename, all_samples)
         except (IOError, OSError):
             output_name = str(uuid.uuid4())
-            filename = f"/mmfs1/home/users/oryan/PySPAM_Original_Python_MCMC_Full/Results/Run_Samples_{output_name}.npy"
-            print(f"WARNING! Savename didn't work. Have saved current run as {output_name}")
+            filename = f"Results/Run_Samples_{output_name}.npy"
+            logger.warning(f"Original save name failed. Saved current run as {output_name}")
             np.save(filename, all_samples)
 
+        progress_logger.complete_run(Gal_Name, samples_saved=True)
         return all_samples[:, :ndim]
 
     def Prior(theta, dims):
@@ -138,10 +151,10 @@ def Binary_Creator(Image):
 def Run_MCMC():
     global Resolution, filters, block_reduce, Spectral_Density_1, Spectral_Density_2, z, proj
     # Setup inputs and imports that can be done before iterating through MCMC
-    input_folder = r"/mmfs1/home/users/oryan/PySPAM_Original_Python_MCMC_Full/All_Inputs/"
+    input_folder = "All_Inputs/"
     input_paths = glob.glob(input_folder + "*.*")
-    filters = colour.get_filters(r"/mmfs1/home/users/oryan/PySPAM_Original_Python_MCMC_Full/")
-    redshifts = read_csv("/mmfs1/home/users/oryan/PySPAM_Original_Python_MCMC_Full/Redshifts/Redshifts.csv")
+    filters = colour.get_filters("")
+    redshifts = read_csv("Redshifts/Redshifts.csv")
 
     # Setup MCMC run
     ndim = 13
@@ -149,22 +162,24 @@ def Run_MCMC():
     nsteps = 5000
 
     Spectral_Density_1 = np.loadtxt(
-        r"/mmfs1/home/users/oryan/PySPAM_Original_Python_MCMC_Full/Spectra/Raw_Spectral_Data_Z_0.0001.txt"
+        "Spectra/Raw_Spectral_Data_Z_0.0001.txt"
     )
     Spectral_Density_2 = np.loadtxt(
-        r"/mmfs1/home/users/oryan/PySPAM_Original_Python_MCMC_Full/Spectra/Raw_Spectral_Data_Z_0.004.txt"
+        "Spectra/Raw_Spectral_Data_Z_0.004.txt"
     )
 
     # The MCMC Run
+    logger.info(f"Starting MCMC runs for {len(input_paths[:5])} galaxies")
+    
     for p in range(0, 5):
-        print("Beginning run for ", input_paths[p])
+        logger.info(f"Processing galaxy {p+1}/5: {input_paths[p]}")
         Input_Image, z, block_reduce, Name = Observation_Import(input_paths[p], redshifts)
         # Input_Image = star_remove(Input_Image)
         Input_Binary = Binary_Creator(Input_Image)
         proj, Sigma_Image, Resolution = Secondary_Center(Input_Image, z, block_reduce, Name)
         start = Setup_Parameters.Starting_Locations()
         samples = Main_Script.MCMC(ndim, nwalkers, nsteps, start, Input_Image, Sigma_Image, Name)
-        filename = "/mmfs1/home/users/oryan/PySPAM_Original_Python_MCMC_Full/Results/Main_Corner_Plot_" + Name + ".png"
+        filename = "Results/Main_Corner_Plot_" + Name + ".png"
         Labels = ["z", "vx", "vy", "vz", "M1", "M2", "R1", "R2", "phi1", "phi2", "theta1", "theta2", "t"]
         fig = corner.corner(samples, labels=Labels, show_titles=True)
         fig.savefig(filename)

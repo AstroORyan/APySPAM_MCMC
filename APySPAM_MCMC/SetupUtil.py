@@ -9,6 +9,9 @@ import math
 import numpy as np
 import sys
 
+from logger_config import get_logger
+logger = get_logger(__name__)
+
 from MathUtil import MathUtil
 from SPMModel import SPMModel
 from NBIModel import NBIModel
@@ -85,8 +88,7 @@ class SetupUtil:
         vy = theta[2]
         vz = theta[3]
 
-        print(rx)
-        print(ry)
+        logger.debug(f"Projection coordinates - rx: {rx}, ry: {ry}")
 
         self.params.sec_vec = [rx, ry, rz, vx, vy, vz]
         self.params.use_sec_vec = True
@@ -192,7 +194,7 @@ class SetupUtil:
                 self.integrator.x,
             )
         else:
-            print("Please set use_sec_vec flag to True in customCollision.")
+            logger.error("use_sec_vec flag must be set to True in customCollision")
             sys.exit()
             # mins = self.perturberPosition(self.params.inclination_degree, self.params.omega_degree,
             #                                self.params.rmin, self.params.velocity_factor, self.params.rout1,
@@ -253,7 +255,7 @@ class SetupUtil:
         n = len(x0)
         if ntot > n:
             ntot = n
-            print("ntot exceeds n")
+            logger.warning(f"ntot ({ntot}) exceeds n ({n}), clamping to n")
 
         r = [0] * n
         angle = [0] * n

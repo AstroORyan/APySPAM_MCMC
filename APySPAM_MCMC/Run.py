@@ -6,6 +6,9 @@ Created on Tue Aug 31 17:05:36 2021
 """
 import numpy as np
 
+from logger_config import get_logger
+logger = get_logger(__name__)
+
 from Parameters import Parameters
 from SetupUtil import SetupUtil
 from NBIModel import NBIModel
@@ -194,10 +197,10 @@ class Run:
             #    plt.savefig(f'C:\\Users\\oryan\\Documents\\PySPAM_Original_Python_MCMC\\APySPAM_MCMC\\Intense_Testing\\{i}.png')
             #    plt.close()
             #  run.params.iout = run.params.iout+1
-            #  print(run.params.iout)
+            # logger.debug(f"Integration output: {run.params.iout}")
             # IOUtil.outputParticles(run.getFilename(run.params.iout), run.integrator.x)
 
-        # print('Sim complete. Computing fluxes. Standby...')
+        logger.debug('Simulation complete. Computing fluxes...')
 
         SFRs, SF_Mass = SFR_Calculations.SFR(
             Gas_Masses,
